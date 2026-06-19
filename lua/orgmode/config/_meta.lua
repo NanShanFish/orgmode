@@ -261,3 +261,5 @@
 ---@field emacs_config? OrgEmacsConfig Emacs cnfiguration
 ---@field ui? OrgUiConfig UI configuration
 ---@field hyperlinks? OrgHyperlinksConfig  Custom sources for hyperlinks
+
+---@field use_date_parse? boolean

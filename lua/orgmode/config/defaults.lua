@@ -240,6 +240,7 @@ local DefaultConfig = {
       },
     },
   },
+  use_date_parse = false,
 }
 
 return DefaultConfig

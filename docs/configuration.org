@@ -600,6 +600,14 @@ If it finds a configuration and export attempt fails because of the
 configuration issue, there will be a prompt to attempt the same export
 without the configuration file.
 
+*** use_date_parse
+:PROPERTIES:
+:CUSTOM_ID: use_date_parse
+:END:
+- Type: =boolean=
+- Default: =false=
+  Either use system =date -d= command to parse input date.
+
 ** Agenda settings
 :PROPERTIES:
 :CUSTOM_ID: agenda-settings
