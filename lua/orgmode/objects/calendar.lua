@@ -645,17 +645,38 @@ function Calendar:read_date()
   self:_ensure_day()
   local current_date = self:get_selected_date() or Date.today()
   Input.open('Enter date: ', current_date:to_string()):next(function(result)
-    if result then
-      local date = current_date:set_from_string(result)
-      if not date then
-        date = current_date:adjust(result)
-      end
+    if not result or result == '' then return end
 
-      self.date = date
-      self:render()
-      vim.fn.cursor(2, 1)
-      vim.fn.search(date:format('%d'), 'W')
+    local date = nil
+
+    if config.use_date_parse then
+      local sysname = vim.uv.os_uname().sysname
+      local date_cmd = nil
+      if sysname == 'Linux' and vim.fn.executable('date') == 1 then
+        date_cmd = 'date'
+      elseif sysname == 'Darwin' and vim.fn.executable('gdate') == 1 then
+        date_cmd = 'gdate'
+      end
+      if date_cmd then
+        local output = vim.fn.system({ date_cmd, '-d', result, '+%Y-%m-%d' })
+        if vim.v.shell_error == 0 then
+          date = current_date:set_from_string(vim.trim(output))
+        end
+      end
     end
+
+
+    if not date then
+      date = current_date:set_from_string(result)
+    end
+    if not date then
+      date = current_date:adjust(result)
+    end
+
+    self.date = date
+    self:render()
+    vim.fn.cursor(2, 1)
+    vim.fn.search(date:format('%d'), 'W')
   end)
 end
 
