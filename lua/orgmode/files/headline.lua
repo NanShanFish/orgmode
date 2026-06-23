@@ -947,29 +947,85 @@ function Headline:update_cookie()
   return self:_set_cookie(cookie, num_checked_boxes, num_boxes)
 end
 
-function Headline:update_todo_cookie()
-  -- Update cookie state from a TODO state change
 
-  -- Return early if the headline doesn't have a cookie
+function Headline:update_todo_cookie()
+  self:refresh()
+
   local cookie = self:get_cookie()
   if not cookie then
     return self
   end
 
-  -- Count done children headlines and total children with TODO keywords
   local children = self:get_child_headlines()
   local headlines_with_todo = vim.tbl_filter(function(h)
-    local todo, _, _ = h:get_todo()
-    return todo ~= nil
+    return h:get_todo() ~= nil
   end, children)
 
   local dones = vim.tbl_filter(function(h)
     return h:is_done()
   end, headlines_with_todo)
 
-  -- Set the cookie
-  return self:_set_cookie(cookie, #dones, #headlines_with_todo)
+  local total_count = #headlines_with_todo
+  local done_count = #dones
+  self:_set_cookie(cookie, done_count, total_count)
+
+  if total_count > 0 and done_count == total_count then
+    local auto_done = self:get_property('auto_done')
+    if auto_done == 't' and not self:is_done() then
+      local org = require('orgmode')
+      local mappings = org.org_mappings
+      if not mappings then
+        return self
+      end
+
+      local old_todo = self:get_todo()
+      local was_done = self:is_done()
+      local had_repeater = #self:get_repeater_dates() > 0
+
+      -- Temporarily hijack cursor headline retrieval
+      local orig_get = mappings.files.get_closest_headline
+      mappings.files.get_closest_headline = function()
+        return self:refresh()
+      end
+
+      -- Advance state until DONE
+      while not self:is_done() do
+        local changed = mappings:_change_todo_state('next', false)
+        if not changed then break end
+      end
+
+      -- Full post-processing (repeat, logging, etc.)
+      if self:is_done() then
+        mappings:_post_process_todo_change(self, old_todo, was_done)
+      end
+
+      -- Restore hijacked function
+      mappings.files.get_closest_headline = orig_get
+
+      -- If a repeater was triggered and the parent got reset to TODO/NEXT,
+      -- recursively reset the subtree
+      if had_repeater and self:is_todo() then
+        local target_todo = self:get_todo()  -- state after reset
+
+        local function reset_subtree(headline)
+          for _, child in ipairs(headline:get_child_headlines()) do
+            child:refresh()
+            if child:get_todo() then
+              child:set_todo(target_todo)
+              child:remove_closed_date()
+              reset_subtree(child)
+            end
+          end
+        end
+
+        reset_subtree(self)
+      end
+    end
+  end
+
+  return self
 end
+
 
 function Headline:update_parent_cookie()
   local parent = self:get_parent_headline()

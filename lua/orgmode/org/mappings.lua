@@ -441,109 +441,27 @@ function OrgMappings:_get_note(template, indent, title)
   end)
 end
 
-function OrgMappings:_todo_change_state(direction)
+--- @param direction string 'next' | 'prev'
+--- @param use_fast_access? boolean
+function OrgMappings:_todo_change_state(direction, use_fast_access)
+  if use_fast_access == nil then use_fast_access = true end
   local headline = self.files:get_closest_headline()
   local old_state = headline:get_todo()
   local was_done = headline:is_done()
-
   local range = headline:get_range()
 
-  local changed = self:_change_todo_state(direction, true)
-
-  if not changed then
-    return
-  end
+  local changed = self:_change_todo_state(direction, use_fast_access)
+  if not changed then return end
 
   local item = self.files:get_closest_headline()
   EventManager.dispatch(events.TodoChanged:new(item, old_state, was_done))
-
   schedule_fold_update(range)
 
-  local is_done = item:is_done() and not was_done
-  local is_undone = not item:is_done() and was_done
-
-  -- State was changed in the same group (TODO NEXT | DONE)
-  -- For example: Changed from TODO to NEXT
-  if not is_done and not is_undone then
-    return item
-  end
-
-  local prompt_done_note = config.org_log_done == 'note'
-  local log_closed_time = config.org_log_done == 'time'
-  local indent = headline:get_indent()
-
-  local closing_note_text = ('%s- CLOSING NOTE %s \\\\'):format(indent, Date.now():to_wrapped_string(false))
-  local closed_title = 'Insert note for closed todo item'
-
-  local repeater_dates = item:get_repeater_dates()
-
-  -- No dates with a repeater. Add closed date and note if enabled.
-  if #repeater_dates == 0 then
-    local set_closed_date = prompt_done_note or log_closed_time
-    if set_closed_date then
-      if is_done then
-        headline:set_closed_date()
-      elseif is_undone then
-        headline:remove_closed_date()
-      end
-      item = self.files:get_closest_headline()
-    end
-
-    if is_undone or not prompt_done_note then
-      return item
-    end
-
-    return self:_get_note(closing_note_text, indent, closed_title):next(function(closing_note)
-      return item:add_note(closing_note)
-    end)
-  end
-
-  for _, date in ipairs(repeater_dates) do
-    self:_replace_date(date:apply_repeater())
-  end
-
-  local new_todo = item:get_todo()
-
-  -- Reset to first TODO of the same sequence for repeating tasks
-  local todos = item.file:get_todo_keywords()
-  local todo_state = TodoState:new({ current_state = new_todo, todos = todos })
-  local reset_keyword = todo_state:get_reset_todo(item, old_state)
-
-  item:set_todo(reset_keyword.value)
-
-  local prompt_repeat_note = config.org_log_repeat == 'note'
-  local log_repeat_enabled = config.org_log_repeat ~= false
-  local repeat_note_template = ('%s- State %-12s from %-12s [%s]'):format(
-    indent,
-    [["]] .. new_todo .. [["]],
-    [["]] .. (old_state or '') .. [["]],
-    Date.now():to_string()
-  )
-  local repeat_note_title = ('Insert note for state change from "%s" to "%s"'):format(old_state or '', new_todo)
-
-  if log_repeat_enabled then
-    item:set_property('LAST_REPEAT', Date.now():to_wrapped_string(false))
-  end
-
-  if not prompt_repeat_note and not prompt_done_note then
-    -- If user is not prompted for a note, use a default repeat note
-    if log_repeat_enabled then
-      return item:add_note({ repeat_note_template })
-    end
-    return item
-  end
-
-  -- Done note has precedence over repeat note
-  if prompt_done_note then
-    return self:_get_note(closing_note_text, indent, closed_title):next(function(closing_note)
-      return item:add_note(closing_note)
-    end)
-  end
-
-  return self:_get_note(repeat_note_template .. ' \\\\', indent, repeat_note_title):next(function(closing_note)
-    return item:add_note(closing_note)
-  end)
+  return self:_post_process_todo_change(item, old_state, was_done)
 end
+
+
+
 
 function OrgMappings:do_promote(whole_subtree)
   local count = vim.v.count1
@@ -1204,6 +1122,107 @@ function OrgMappings:_goto_headline(headline)
   end
   vim.fn.cursor({ headline:get_range().start_line, 1 })
   vim.cmd([[normal! zv]])
+end
+
+
+
+--- Full post-processing: closed date, repeat, logging, etc.
+--- @param headline OrgHeadline
+--- @param old_state string|nil
+--- @param was_done boolean
+--- @return OrgHeadline|nil
+function OrgMappings:_post_process_todo_change(headline, old_state, was_done)
+  local is_done = headline:is_done() and not was_done
+  local is_undone = not headline:is_done() and was_done
+  if not is_done and not is_undone then
+    return headline
+  end
+
+  local prompt_done_note = config.org_log_done == 'note'
+  local log_closed_time = config.org_log_done == 'time'
+  local indent = headline:get_indent()
+
+  local closing_note_text = ('%s- CLOSING NOTE %s \\\\'):format(indent, Date.now():to_wrapped_string(false))
+  local closed_title = 'Insert note for closed todo item'
+
+  local repeater_dates = headline:get_repeater_dates()
+
+  -- No repeater: set/remove closed date
+  if #repeater_dates == 0 then
+    if prompt_done_note or log_closed_time then
+      if is_done then
+        headline:set_closed_date()
+      elseif is_undone then
+        headline:remove_closed_date()
+      end
+      headline = self.files:get_closest_headline()
+    end
+    if is_undone or not prompt_done_note then
+      return headline
+    end
+    return self:_get_note(closing_note_text, indent, closed_title):next(function(closing_note)
+      return headline:add_note(closing_note)
+    end)
+  end
+
+  -- Advance repeater dates
+  for _, date in ipairs(repeater_dates) do
+    self:_replace_date(date:apply_repeater())
+  end
+
+  -- Reset TODO state (respects REPEAT_TO_STATE)
+  local new_todo = headline:get_todo()
+  local todos = headline.file:get_todo_keywords()
+  local todo_state = TodoState:new({ current_state = new_todo, todos = todos })
+  local reset_keyword = todo_state:get_reset_todo(headline, old_state)
+  headline:set_todo(reset_keyword.value)
+
+  -- Logging
+  local prompt_repeat_note = config.org_log_repeat == 'note'
+  local log_repeat_enabled = config.org_log_repeat ~= false
+  local repeat_note_template = ('%s- State %-12s from %-12s [%s]'):format(
+    indent,
+    [["]] .. new_todo .. [["]],
+    [["]] .. (old_state or '') .. [["]],
+    Date.now():to_string()
+  )
+  local repeat_note_title = ('Insert note for state change from "%s" to "%s"'):format(old_state or '', new_todo)
+
+  if log_repeat_enabled then
+    headline:set_property('LAST_REPEAT', Date.now():to_wrapped_string(false))
+  end
+
+  if not prompt_repeat_note and not prompt_done_note then
+    if log_repeat_enabled then
+      return headline:add_note({ repeat_note_template })
+    end
+    return headline
+  end
+
+  if prompt_done_note then
+    return self:_get_note(closing_note_text, indent, closed_title):next(function(closing_note)
+      return headline:add_note(closing_note)
+    end)
+  end
+
+  return self:_get_note(repeat_note_template .. ' \\\\', indent, repeat_note_title):next(function(closing_note)
+    return headline:add_note(closing_note)
+  end)
+end
+
+--- Execute a full state change on a specific headline (cursor-independent)
+--- @param headline OrgHeadline
+--- @param direction string
+--- @param use_fast_access? boolean
+--- @return boolean
+function OrgMappings:change_todo_state_for_headline(headline, direction, use_fast_access)
+  local original_get = self.files.get_closest_headline
+  self.files.get_closest_headline = function()
+    return headline:refresh()
+  end
+  local result = self:_todo_change_state(direction, use_fast_access)
+  self.files.get_closest_headline = original_get
+  return result
 end
 
 return OrgMappings
