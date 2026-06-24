@@ -1005,14 +1005,31 @@ function Headline:update_todo_cookie()
       -- If a repeater was triggered and the parent got reset to TODO/NEXT,
       -- recursively reset the subtree
       if had_repeater and self:is_todo() then
-        local target_todo = self:get_todo()  -- state after reset
+        local global_repeat_state = config.org_todo_repeat_to_state
 
         local function reset_subtree(headline)
-          for _, child in ipairs(headline:get_child_headlines()) do
+          local children = headline:get_child_headlines()
+          for i = #children, 1, -1 do
+            local child = children[i]
             child:refresh()
             if child:get_todo() then
-              child:set_todo(target_todo)
-              child:remove_closed_date()
+              local target = child:get_property('REPEAT_TO_STATE')
+              if not target or target == '' then
+                target = global_repeat_state
+              end
+              if not target or target == '' then
+                local todos = child.file:get_todo_keywords()
+                local first_todo = todos:first_by_type('TODO')
+                if first_todo then
+                  target = first_todo.value
+                end
+              end
+
+              if target and target ~= '' then
+                child:set_todo(target)
+                child:remove_closed_date()
+              end
+
               reset_subtree(child)
             end
           end
